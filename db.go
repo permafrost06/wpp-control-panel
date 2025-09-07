@@ -12,12 +12,17 @@ import (
 var db *sql.DB
 
 func initDB() error {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("failed to get home directory: %v", err)
+	// Use environment variable for database path, default to /data/deployments.db
+	dbPath := os.Getenv("DB_PATH")
+	if dbPath == "" {
+		dbPath = "/data/deployments.db"
 	}
 
-	dbPath := filepath.Join(homeDir, ".wpp-deployer", "deployments.db")
+	// Ensure the directory exists
+	dbDir := filepath.Dir(dbPath)
+	if err := os.MkdirAll(dbDir, 0755); err != nil {
+		return fmt.Errorf("failed to create database directory: %v", err)
+	}
 
 	database, err := sql.Open("sqlite3", dbPath)
 	if err != nil {
