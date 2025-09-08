@@ -51,7 +51,9 @@ export default function Dashboard({ user, onLogout }: DashboardProps) {
 
   const connectWebSocket = () => {
     const token = localStorage.getItem('token')
-    const ws = new WebSocket(`ws://localhost:8080/ws?token=${encodeURIComponent(token || '')}`)
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const host = window.location.host
+    const ws = new WebSocket(`${protocol}//${host}/ws?token=${encodeURIComponent(token || '')}`)
 
     ws.onopen = () => {
       setWsConnected(true)
