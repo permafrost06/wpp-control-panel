@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import axios from 'axios'
+import api from '@/lib/api'
 
 interface LoginPageProps {
   onLogin: (user: any) => void
@@ -20,7 +20,7 @@ export default function Login({ onLogin }: LoginPageProps) {
     setLoading(true)
 
     try {
-      const response = await axios.post('/api/auth/login', {
+      const response = await api.post('/api/auth/login', {
         username,
         password,
       })

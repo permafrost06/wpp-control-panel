@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
-import axios from 'axios'
+import api from '@/lib/api'
 
 interface User {
   id: number
@@ -84,10 +84,7 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
 
   const loadConfig = async (configId: number) => {
     try {
-      const token = localStorage.getItem('token')
-      const response = await axios.get('/api/repo-configs', {
-        headers: { Authorization: `Bearer ${token}` }
-      })
+      const response = await api.get('/api/repo-configs')
       
       const configs = response.data || []
       const foundConfig = configs.find((c: RepoConfig) => c.id === configId)
@@ -117,8 +114,6 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
     setSaving(true)
 
     try {
-      const token = localStorage.getItem('token')
-      const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
       const dataToSubmit = {
         ...formData,
         repo: formData.repo.toLowerCase()
@@ -126,10 +121,10 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
 
       if (isEditing && config) {
         // Update existing config
-        await axios.put(`/api/repo-configs/${config.id}`, dataToSubmit, { headers })
+        await api.put(`/api/repo-configs/${config.id}`, dataToSubmit)
       } else {
         // Create new config
-        await axios.post('/api/repo-configs', dataToSubmit, { headers })
+        await api.post('/api/repo-configs', dataToSubmit)
       }
 
       // Navigate back to repo configs page

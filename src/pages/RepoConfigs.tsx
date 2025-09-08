@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
-import axios from 'axios'
+import api from '@/lib/api'
 
 interface User {
   id: number
@@ -53,6 +53,18 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
   useEffect(() => {
     loadConfigs()
     connectWebSocket()
+
+    // Listen for token refresh events and reconnect WebSocket
+    const handleTokenRefresh = () => {
+      console.log('Token refreshed, reconnecting WebSocket...')
+      connectWebSocket()
+    }
+
+    window.addEventListener('tokenRefreshed', handleTokenRefresh)
+
+    return () => {
+      window.removeEventListener('tokenRefreshed', handleTokenRefresh)
+    }
   }, [])
 
   useEffect(() => {
@@ -63,10 +75,7 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
 
   const loadConfigs = async () => {
     try {
-      const token = localStorage.getItem('token')
-      const response = await axios.get('/api/repo-configs', {
-        headers: { Authorization: `Bearer ${token}` }
-      })
+      const response = await api.get('/api/repo-configs')
       setConfigs(response.data || [])
     } catch (error) {
       console.error('Failed to load configs:', error)
@@ -170,14 +179,11 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
     setSaving(true)
 
     try {
-      const token = localStorage.getItem('token')
       const dataToSubmit = {
         ...formData,
         repo: formData.repo.toLowerCase()
       }
-      const response = await axios.put(`/api/repo-configs/${selectedConfig.id}`, dataToSubmit, {
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-      })
+      const response = await api.put(`/api/repo-configs/${selectedConfig.id}`, dataToSubmit)
       
       // Update the selected config with the response data
       const updatedConfig = response.data
@@ -196,10 +202,7 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
     }
 
     try {
-      const token = localStorage.getItem('token')
-      await axios.delete(`/api/repo-configs/${config.id}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
+      await api.delete(`/api/repo-configs/${config.id}`)
       if (selectedConfig?.id === config.id) {
         setSelectedConfig(null)
         setIsEditing(false)

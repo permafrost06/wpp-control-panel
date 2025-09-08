@@ -4,6 +4,7 @@ import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
 import RepoConfigs from './pages/RepoConfigs'
 import RepoConfigForm from './pages/RepoConfigForm'
+import { getCurrentUser, isAuthenticated } from './lib/api'
 
 interface User {
   id: number
@@ -17,22 +18,37 @@ function App() {
 
   useEffect(() => {
     // Check if user is already logged in
-    const token = localStorage.getItem('token')
-    const userStr = localStorage.getItem('user')
-
-    if (token && userStr) {
-      try {
-        const userData = JSON.parse(userStr)
+    if (isAuthenticated()) {
+      const userData = getCurrentUser()
+      if (userData) {
         setUser(userData)
-      } catch (error) {
-        // Clear invalid data
-        localStorage.removeItem('token')
-        localStorage.removeItem('refresh_token')
-        localStorage.removeItem('user')
       }
     }
 
     setLoading(false)
+  }, [])
+
+  useEffect(() => {
+    // Listen for logout events from the API interceptor
+    const handleLogoutEvent = () => {
+      setUser(null)
+    }
+
+    // Listen for token refresh events to update user data if needed
+    const handleTokenRefresh = () => {
+      const userData = getCurrentUser()
+      if (userData) {
+        setUser(userData)
+      }
+    }
+
+    window.addEventListener('logout', handleLogoutEvent)
+    window.addEventListener('tokenRefreshed', handleTokenRefresh)
+
+    return () => {
+      window.removeEventListener('logout', handleLogoutEvent)
+      window.removeEventListener('tokenRefreshed', handleTokenRefresh)
+    }
   }, [])
 
   const handleLogin = (userData: User) => {
@@ -40,6 +56,9 @@ function App() {
   }
 
   const handleLogout = () => {
+    localStorage.removeItem('token')
+    localStorage.removeItem('refresh_token')
+    localStorage.removeItem('user')
     setUser(null)
   }
 

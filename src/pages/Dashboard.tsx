@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import axios from 'axios'
+import api from '@/lib/api'
 
 interface User {
   id: number
@@ -29,18 +29,42 @@ export default function Dashboard({ user, onLogout }: DashboardProps) {
   const [deployments, setDeployments] = useState<Deployment[]>([])
   const [wsConnected, setWsConnected] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [ws, setWs] = useState<WebSocket | null>(null)
 
   useEffect(() => {
     loadData()
     connectWebSocket()
+    
+    // Listen for token refresh events and reconnect WebSocket
+    const handleTokenRefresh = () => {
+      console.log('Token refreshed, reconnecting WebSocket...')
+      if (ws) {
+        ws.close()
+      }
+      connectWebSocket()
+    }
+
+    window.addEventListener('tokenRefreshed', handleTokenRefresh)
+
+    return () => {
+      if (ws) {
+        ws.close()
+      }
+      window.removeEventListener('tokenRefreshed', handleTokenRefresh)
+    }
   }, [])
+
+  useEffect(() => {
+    return () => {
+      if (ws) {
+        ws.close()
+      }
+    }
+  }, [ws])
 
   const loadData = async () => {
     try {
-      const token = localStorage.getItem('token')
-      const headers = { Authorization: `Bearer ${token}` }
-
-      const deploymentsRes = await axios.get('/api/deployments', { headers })
+      const deploymentsRes = await api.get('/api/deployments')
       setDeployments(deploymentsRes.data || [])
     } catch (error) {
       console.error('Failed to load data:', error)
@@ -51,23 +75,35 @@ export default function Dashboard({ user, onLogout }: DashboardProps) {
 
   const connectWebSocket = () => {
     const token = localStorage.getItem('token')
+    if (!token) {
+      console.log('No token available for WebSocket connection')
+      return
+    }
+
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     const host = window.location.host
-    const ws = new WebSocket(`${protocol}//${host}/ws?token=${encodeURIComponent(token || '')}`)
+    const websocket = new WebSocket(`${protocol}//${host}/ws?token=${encodeURIComponent(token)}`)
 
-    ws.onopen = () => {
+    websocket.onopen = () => {
       setWsConnected(true)
       console.log('WebSocket connected')
     }
 
-    ws.onclose = () => {
+    websocket.onclose = (event) => {
       setWsConnected(false)
-      console.log('WebSocket disconnected')
-      // Reconnect after 3 seconds
-      setTimeout(connectWebSocket, 3000)
+      console.log('WebSocket disconnected. Code:', event.code, 'Reason:', event.reason)
+      
+      // If connection was closed due to auth issues (code 1008 or similar), 
+      // wait a bit longer before reconnecting to allow token refresh
+      const reconnectDelay = event.code === 1008 ? 1000 : 3000
+      setTimeout(connectWebSocket, reconnectDelay)
     }
 
-    ws.onmessage = (event) => {
+    websocket.onerror = (error) => {
+      console.error('WebSocket error:', error)
+    }
+
+    websocket.onmessage = (event) => {
       try {
         const message = JSON.parse(event.data)
         handleWebSocketMessage(message)
@@ -75,6 +111,8 @@ export default function Dashboard({ user, onLogout }: DashboardProps) {
         console.error('WebSocket message error:', error)
       }
     }
+
+    setWs(websocket)
   }
 
   const handleWebSocketMessage = (message: any) => {
