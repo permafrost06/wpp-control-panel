@@ -25,7 +25,6 @@ func main() {
 	http.HandleFunc("/api/deployments/", corsMiddleware(authMiddleware(handleDeployments)))
 	http.HandleFunc("/api/repo-configs", corsMiddleware(authMiddleware(handleRepoConfigs)))
 	http.HandleFunc("/api/repo-configs/", corsMiddleware(authMiddleware(handleRepoConfigs)))
-	http.HandleFunc("/api/repo-zips", corsMiddleware(authMiddleware(handleRepoZips)))
 
 	// WebSocket route
 	http.HandleFunc("/ws", handleWebSocket)

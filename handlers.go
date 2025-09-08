@@ -3,10 +3,27 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 )
+
+func validateZipPaths(zipPaths []string) ([]string, error) {
+    var validPaths []string
+
+    for _, zipPath := range zipPaths {
+        if strings.TrimSpace(zipPath) != "" {
+            validPaths = append(validPaths, zipPath)
+        }
+    }
+
+    if len(validPaths) == 0 {
+        return nil, errors.New("repo_zips array cannot be empty")
+    }
+
+    return validPaths, nil
+}
 
 func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -354,6 +371,32 @@ func getRepoConfigs(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"Failed to scan repo config"}`, http.StatusInternalServerError)
 			return
 		}
+
+		zipRows, err := db.Query(`
+			SELECT id, repo_config_id, zip_path, created_at 
+			FROM repo_zips 
+			WHERE repo_config_id = ?
+			ORDER BY created_at DESC
+		`, config.ID)
+		if err != nil {
+			http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
+			return
+		}
+
+		var repoZips []RepoZip
+		for zipRows.Next() {
+			var repoZip RepoZip
+			err := zipRows.Scan(&repoZip.ID, &repoZip.RepoConfigID, &repoZip.ZipPath, &repoZip.CreatedAt)
+			if err != nil {
+				zipRows.Close()
+				http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
+				return
+			}
+			repoZips = append(repoZips, repoZip)
+		}
+		zipRows.Close()
+
+		config.RepoZips = repoZips
 		configs = append(configs, config)
 	}
 
@@ -363,9 +406,10 @@ func getRepoConfigs(w http.ResponseWriter, r *http.Request) {
 
 func createRepoConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Repo          string `json:"repo"`
-		CustomScript  string `json:"custom_script"`
-		WpcliCommands string `json:"wpcli_commands"`
+		Repo          string   `json:"repo"`
+		CustomScript  string   `json:"custom_script"`
+		WpcliCommands string   `json:"wpcli_commands"`
+		RepoZips      []string `json:"repo_zips"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -375,6 +419,12 @@ func createRepoConfig(w http.ResponseWriter, r *http.Request) {
 
 	if req.Repo == "" {
 		http.Error(w, `{"error":"Repository name is required"}`, http.StatusBadRequest)
+		return
+	}
+
+	validZips, err := validateZipPaths(req.RepoZips)
+	if err != nil {
+		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
 		return
 	}
 
@@ -394,6 +444,18 @@ func createRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, zipPath := range validZips {
+		_, err = db.Exec(`
+			INSERT INTO repo_zips (repo_config_id, zip_path) 
+			VALUES (?, ?)
+		`, id, zipPath)
+
+		if err != nil {
+			http.Error(w, `{"error":"Failed to create repo zip"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+
 	var config RepoConfig
 	err = db.QueryRow(`
 		SELECT id, repo, custom_script, wpcli_commands, created_at 
@@ -404,6 +466,31 @@ func createRepoConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"Failed to fetch created config"}`, http.StatusInternalServerError)
 		return
 	}
+
+	zipRows, err := db.Query(`
+		SELECT id, repo_config_id, zip_path, created_at 
+		FROM repo_zips 
+		WHERE repo_config_id = ?
+		ORDER BY created_at DESC
+	`, config.ID)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
+		return
+	}
+	defer zipRows.Close()
+
+	var repoZips []RepoZip
+	for zipRows.Next() {
+		var repoZip RepoZip
+		err := zipRows.Scan(&repoZip.ID, &repoZip.RepoConfigID, &repoZip.ZipPath, &repoZip.CreatedAt)
+		if err != nil {
+			http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
+			return
+		}
+		repoZips = append(repoZips, repoZip)
+	}
+
+	config.RepoZips = repoZips
 
 	wsHub.broadcastMessage("config_created", config)
 
@@ -421,9 +508,10 @@ func updateRepoConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Repo          string `json:"repo"`
-		CustomScript  string `json:"custom_script"`
-		WpcliCommands string `json:"wpcli_commands"`
+		Repo          string   `json:"repo"`
+		CustomScript  string   `json:"custom_script"`
+		WpcliCommands string   `json:"wpcli_commands"`
+		RepoZips      []string `json:"repo_zips"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -431,6 +519,70 @@ func updateRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	validZips, err := validateZipPaths(req.RepoZips)
+	if err != nil {
+		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		return
+	}
+
+	// Fetch current repo_zips for this config
+	currentZipRows, err := db.Query(`
+		SELECT id, zip_path 
+		FROM repo_zips 
+		WHERE repo_config_id = ?
+	`, id)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to fetch current repo zips"}`, http.StatusInternalServerError)
+		return
+	}
+
+	var currentZips []struct {
+		ID      int
+		ZipPath string
+	}
+	for currentZipRows.Next() {
+		var zip struct {
+			ID      int
+			ZipPath string
+		}
+		err := currentZipRows.Scan(&zip.ID, &zip.ZipPath)
+		if err != nil {
+			currentZipRows.Close()
+			http.Error(w, `{"error":"Failed to scan current repo zip"}`, http.StatusInternalServerError)
+			return
+		}
+		currentZips = append(currentZips, zip)
+	}
+	currentZipRows.Close()
+
+	// Create maps for efficient lookup
+	newZipPathsMap := make(map[string]bool)
+	for _, zipPath := range validZips {
+		newZipPathsMap[zipPath] = true
+	}
+
+	currentZipPathsMap := make(map[string]int)
+	for _, zip := range currentZips {
+		currentZipPathsMap[zip.ZipPath] = zip.ID
+	}
+
+	// Find repo_zips to delete (current ones not in new array)
+	var zipsToDelete []int
+	for _, zip := range currentZips {
+		if !newZipPathsMap[zip.ZipPath] {
+			zipsToDelete = append(zipsToDelete, zip.ID)
+		}
+	}
+
+	// Find zip paths to add (new ones not in current)
+	var zipPathsToAdd []string
+	for _, zipPath := range validZips {
+		if _, exists := currentZipPathsMap[zipPath]; !exists {
+			zipPathsToAdd = append(zipPathsToAdd, zipPath)
+		}
+	}
+
+	// Update repo config first
 	_, err = db.Exec(`
 		UPDATE repo_configs 
 		SET repo = ?, custom_script = ?, wpcli_commands = ? 
@@ -442,6 +594,29 @@ func updateRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Delete repo_zips that are no longer needed
+	for _, zipID := range zipsToDelete {
+		_, err = db.Exec(`DELETE FROM repo_zips WHERE id = ?`, zipID)
+		if err != nil {
+			http.Error(w, `{"error":"Failed to delete repo zip"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// Add new repo_zips
+	for _, zipPath := range zipPathsToAdd {
+		_, err = db.Exec(`
+			INSERT INTO repo_zips (repo_config_id, zip_path) 
+			VALUES (?, ?)
+		`, id, zipPath)
+
+		if err != nil {
+			http.Error(w, `{"error":"Failed to create repo zip"}`, http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// Fetch updated config
 	var config RepoConfig
 	err = db.QueryRow(`
 		SELECT id, repo, custom_script, wpcli_commands, created_at 
@@ -452,6 +627,32 @@ func updateRepoConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"Failed to fetch updated config"}`, http.StatusInternalServerError)
 		return
 	}
+
+	// Fetch all repo_zips for the updated config
+	zipRows, err := db.Query(`
+		SELECT id, repo_config_id, zip_path, created_at 
+		FROM repo_zips 
+		WHERE repo_config_id = ?
+		ORDER BY created_at DESC
+	`, config.ID)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
+		return
+	}
+	defer zipRows.Close()
+
+	var repoZips []RepoZip
+	for zipRows.Next() {
+		var repoZip RepoZip
+		err := zipRows.Scan(&repoZip.ID, &repoZip.RepoConfigID, &repoZip.ZipPath, &repoZip.CreatedAt)
+		if err != nil {
+			http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
+			return
+		}
+		repoZips = append(repoZips, repoZip)
+	}
+
+	config.RepoZips = repoZips
 
 	wsHub.broadcastMessage("config_updated", config)
 
@@ -482,6 +683,12 @@ func deleteRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, err = db.Exec("DELETE FROM repo_zips WHERE repo_config_id = ?", id)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to delete repo zips"}`, http.StatusInternalServerError)
+		return
+	}
+
 	_, err = db.Exec("DELETE FROM repo_configs WHERE id = ?", id)
 	if err != nil {
 		http.Error(w, `{"error":"Failed to delete config"}`, http.StatusInternalServerError)
@@ -492,46 +699,4 @@ func deleteRepoConfig(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"message":"Config deleted successfully"}`))
-}
-
-func handleRepoZips(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "GET" {
-		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
-		return
-	}
-
-	query := `
-		SELECT rz.id, rz.repo_config_id, rz.zip_path, rz.created_at, rc.repo
-		FROM repo_zips rz
-		JOIN repo_configs rc ON rz.repo_config_id = rc.id
-		ORDER BY rz.created_at DESC
-	`
-
-	rows, err := db.Query(query)
-	if err != nil {
-		http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
-		return
-	}
-	defer rows.Close()
-
-	var zips []struct {
-		RepoZip
-		RepoName string `json:"repo_name"`
-	}
-
-	for rows.Next() {
-		var zip struct {
-			RepoZip
-			RepoName string `json:"repo_name"`
-		}
-		err := rows.Scan(&zip.ID, &zip.RepoConfigID, &zip.ZipPath, &zip.CreatedAt, &zip.RepoName)
-		if err != nil {
-			http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
-			return
-		}
-		zips = append(zips, zip)
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(zips)
 }

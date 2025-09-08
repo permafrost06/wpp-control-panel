@@ -24,6 +24,7 @@ type RepoConfig struct {
 	CustomScript  string    `json:"custom_script"`
 	WpcliCommands string    `json:"wpcli_commands"`
 	CreatedAt     time.Time `json:"created_at"`
+	RepoZips      []RepoZip `json:"repo_zips"`
 }
 
 type RepoZip struct {
