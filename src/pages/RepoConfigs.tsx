@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
 import axios from 'axios'
 
 interface User {
@@ -12,12 +13,20 @@ interface User {
   role: string
 }
 
+interface RepoZip {
+  id: number
+  repo_config_id: number
+  zip_path: string
+  created_at: string
+}
+
 interface RepoConfig {
   id: number
   repo: string
   custom_script: string
   wpcli_commands: string
   created_at: string
+  repo_zips: RepoZip[]
 }
 
 interface RepoConfigsProps {
@@ -32,8 +41,10 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
   const [formData, setFormData] = useState({
     repo: '',
     custom_script: '',
-    wpcli_commands: ''
+    wpcli_commands: '',
+    repo_zips: [] as string[]
   })
+  const [newZipPath, setNewZipPath] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
@@ -113,15 +124,42 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
     setFormData({
       repo: config.repo,
       custom_script: config.custom_script,
-      wpcli_commands: config.wpcli_commands
+      wpcli_commands: config.wpcli_commands,
+      repo_zips: config.repo_zips.map(zip => zip.zip_path)
     })
     setIsEditing(true)
   }
 
   const handleCancelEdit = () => {
     setIsEditing(false)
-    setFormData({ repo: '', custom_script: '', wpcli_commands: '' })
+    setFormData({ repo: '', custom_script: '', wpcli_commands: '', repo_zips: [] })
+    setNewZipPath('')
     setError('')
+  }
+
+  const addZipPath = () => {
+    const trimmedPath = newZipPath.trim()
+    if (trimmedPath && !formData.repo_zips.includes(trimmedPath)) {
+      setFormData({
+        ...formData,
+        repo_zips: [...formData.repo_zips, trimmedPath]
+      })
+      setNewZipPath('')
+    }
+  }
+
+  const removeZipPath = (pathToRemove: string) => {
+    setFormData({
+      ...formData,
+      repo_zips: formData.repo_zips.filter(path => path !== pathToRemove)
+    })
+  }
+
+  const handleZipPathKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      addZipPath()
+    }
   }
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -233,7 +271,7 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
             </Link>
           </div>
         ) : (
-          <div className="flex gap-6 h-[calc(100vh-200px)]">
+          <div className="flex gap-6">
             {/* Left Sidebar - Repository List */}
             <div className="w-80 flex flex-col">
               <Card className="flex-1">
@@ -347,6 +385,57 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                           </p>
                         </div>
 
+                        <div>
+                          <label htmlFor="repo_zips" className="block text-sm font-medium text-gray-700 mb-2">
+                            Repository Zip Files *
+                          </label>
+                          <div className="space-y-3">
+                            <div className="flex gap-2">
+                              <Input
+                                id="repo_zips"
+                                type="text"
+                                value={newZipPath}
+                                onChange={(e) => setNewZipPath(e.target.value)}
+                                onKeyDown={handleZipPathKeyDown}
+                                placeholder="Enter zip file path..."
+                                className="flex-1"
+                              />
+                              <Button
+                                type="button"
+                                onClick={addZipPath}
+                                variant="outline"
+                                disabled={!newZipPath.trim()}
+                              >
+                                Add
+                              </Button>
+                            </div>
+                            
+                            {formData.repo_zips.length > 0 && (
+                              <div className="flex flex-wrap gap-2">
+                                {formData.repo_zips.map((zipPath, index) => (
+                                  <Badge
+                                    key={index}
+                                    variant="secondary"
+                                    className="flex items-center gap-1"
+                                  >
+                                    <span className="font-mono text-xs">{zipPath}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeZipPath(zipPath)}
+                                      className="ml-1 hover:text-red-600"
+                                    >
+                                      ×
+                                    </button>
+                                  </Badge>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-gray-500">
+                            At least one zip file path is required. Press Enter or click Add to include each path.
+                          </p>
+                        </div>
+
                         {/* Form Actions */}
                         <div className="flex justify-end space-x-4 pt-6 border-t">
                           <Button
@@ -403,6 +492,30 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                           ) : (
                             <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
                               No WP-CLI commands configured
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Repository Zip Files Section */}
+                        <div>
+                          <h3 className="text-lg font-medium text-gray-900 mb-3">Repository Zip Files</h3>
+                          {selectedConfig.repo_zips && selectedConfig.repo_zips.length > 0 ? (
+                            <div className="bg-gray-50 p-4 rounded-md">
+                              <div className="flex flex-wrap gap-2">
+                                {selectedConfig.repo_zips.map((repoZip) => (
+                                  <Badge
+                                    key={repoZip.id}
+                                    variant="outline"
+                                    className="font-mono text-xs"
+                                  >
+                                    {repoZip.zip_path}
+                                  </Badge>
+                                ))}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
+                              No zip files configured
                             </div>
                           )}
                         </div>

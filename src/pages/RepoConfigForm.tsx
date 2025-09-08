@@ -4,6 +4,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Badge } from '@/components/ui/badge'
 import axios from 'axios'
 
 interface User {
@@ -12,12 +13,20 @@ interface User {
   role: string
 }
 
+interface RepoZip {
+  id: number
+  repo_config_id: number
+  zip_path: string
+  created_at: string
+}
+
 interface RepoConfig {
   id: number
   repo: string
   custom_script: string
   wpcli_commands: string
   created_at: string
+  repo_zips: RepoZip[]
 }
 
 interface RepoConfigFormProps {
@@ -34,8 +43,10 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
   const [formData, setFormData] = useState({
     repo: '',
     custom_script: '',
-    wpcli_commands: ''
+    wpcli_commands: '',
+    repo_zips: [] as string[]
   })
+  const [newZipPath, setNewZipPath] = useState('')
   const [loading, setLoading] = useState(isEditing)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -45,6 +56,31 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
       loadConfig(parseInt(id))
     }
   }, [id, isEditing])
+
+  const addZipPath = () => {
+    const trimmedPath = newZipPath.trim()
+    if (trimmedPath && !formData.repo_zips.includes(trimmedPath)) {
+      setFormData({
+        ...formData,
+        repo_zips: [...formData.repo_zips, trimmedPath]
+      })
+      setNewZipPath('')
+    }
+  }
+
+  const removeZipPath = (pathToRemove: string) => {
+    setFormData({
+      ...formData,
+      repo_zips: formData.repo_zips.filter(path => path !== pathToRemove)
+    })
+  }
+
+  const handleZipPathKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      addZipPath()
+    }
+  }
 
   const loadConfig = async (configId: number) => {
     try {
@@ -61,7 +97,8 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
         setFormData({
           repo: foundConfig.repo,
           custom_script: foundConfig.custom_script,
-          wpcli_commands: foundConfig.wpcli_commands
+          wpcli_commands: foundConfig.wpcli_commands,
+          repo_zips: foundConfig.repo_zips?.map((zip: RepoZip) => zip.zip_path) || []
         })
       } else {
         setError('Configuration not found')
@@ -231,6 +268,57 @@ wp rewrite flush"
                 </p>
               </div>
 
+              <div>
+                <label htmlFor="repo_zips" className="block text-sm font-medium text-gray-700 mb-2">
+                  Repository Zip Files *
+                </label>
+                <div className="space-y-3">
+                  <div className="flex gap-2">
+                    <Input
+                      id="repo_zips"
+                      type="text"
+                      value={newZipPath}
+                      onChange={(e) => setNewZipPath(e.target.value)}
+                      onKeyDown={handleZipPathKeyDown}
+                      placeholder="Enter zip file path (e.g., /path/to/file.zip)..."
+                      className="flex-1"
+                    />
+                    <Button
+                      type="button"
+                      onClick={addZipPath}
+                      variant="outline"
+                      disabled={!newZipPath.trim()}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                  
+                  {formData.repo_zips.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {formData.repo_zips.map((zipPath, index) => (
+                        <Badge
+                          key={index}
+                          variant="secondary"
+                          className="flex items-center gap-1"
+                        >
+                          <span className="font-mono text-xs">{zipPath}</span>
+                          <button
+                            type="button"
+                            onClick={() => removeZipPath(zipPath)}
+                            className="ml-1 hover:text-red-600"
+                          >
+                            ×
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-gray-500">
+                  At least one zip file path is required. Press Enter or click Add to include each path.
+                </p>
+              </div>
+
               {/* Form Actions */}
               <div className="flex justify-end space-x-4 pt-6 border-t">
                 <Link to="/repo-configs">
@@ -275,6 +363,16 @@ wp rewrite flush"
                 <li>Scripts should be idempotent (safe to run multiple times)</li>
                 <li>Exit with non-zero status code on errors</li>
                 <li>Use environment variables for sensitive data</li>
+              </ul>
+            </div>
+            
+            <div>
+              <h4 className="font-medium text-gray-900 mb-2">Repository Zip Files:</h4>
+              <ul className="text-sm text-gray-600 space-y-1 list-disc list-inside">
+                <li>Specify absolute paths to ZIP files containing repository code</li>
+                <li>Each path should point to a valid ZIP file accessible during deployment</li>
+                <li>Multiple ZIP files can be specified for complex deployments</li>
+                <li>Example: <code className="bg-gray-100 px-1 rounded">/path/to/backup/repo-v1.0.zip</code></li>
               </ul>
             </div>
             
