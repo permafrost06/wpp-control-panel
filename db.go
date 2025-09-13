@@ -40,28 +40,43 @@ func initDB() error {
 
 func createTables() error {
 	queries := []string{
-		`CREATE TABLE IF NOT EXISTS deployments (
-			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			repo TEXT NOT NULL,
-			branch TEXT NOT NULL,
-			sitename TEXT NOT NULL,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			UNIQUE(repo, branch)
-		);`,
-		`CREATE TABLE IF NOT EXISTS repo_configs (
+		// Repositories table (base configuration)
+		`CREATE TABLE IF NOT EXISTS repositories (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			repo TEXT NOT NULL UNIQUE,
-			custom_script TEXT,
+			build_mode TEXT NOT NULL CHECK (build_mode IN ('docker', 'github_workflow')),
 			wpcli_commands TEXT,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);`,
-		`CREATE TABLE IF NOT EXISTS repo_zips (
+		// Docker build configurations
+		`CREATE TABLE IF NOT EXISTS docker_build_configs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			repo_config_id INTEGER NOT NULL,
-			zip_path TEXT NOT NULL,
+			repository_id INTEGER NOT NULL UNIQUE,
+			custom_script TEXT,
+			zip_paths JSON NOT NULL,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			FOREIGN KEY (repo_config_id) REFERENCES repo_configs (id)
+			FOREIGN KEY (repository_id) REFERENCES repositories (id) ON DELETE CASCADE
 		);`,
+		// GitHub workflow configurations
+		`CREATE TABLE IF NOT EXISTS github_workflow_configs (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			repository_id INTEGER NOT NULL UNIQUE,
+			workflow_name TEXT,
+			artifact_names JSON NOT NULL,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			FOREIGN KEY (repository_id) REFERENCES repositories (id) ON DELETE CASCADE
+		);`,
+		// Deployments table (supports both repo-based and standalone sites)
+		`CREATE TABLE IF NOT EXISTS deployments (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			repo TEXT,
+			branch TEXT,
+			sitename TEXT NOT NULL,
+			description TEXT,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(repo, branch)
+		);`,
+		// Users table (unchanged)
 		`CREATE TABLE IF NOT EXISTS users (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			username TEXT NOT NULL UNIQUE,

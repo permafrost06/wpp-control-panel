@@ -13,20 +13,18 @@ interface User {
   role: string
 }
 
-interface RepoZip {
-  id: number
-  repo_config_id: number
-  zip_path: string
-  created_at: string
-}
-
 interface RepoConfig {
   id: number
   repo: string
-  custom_script: string
+  build_mode: string
   wpcli_commands: string
   created_at: string
-  repo_zips: RepoZip[]
+  // Docker-specific fields
+  custom_script?: string
+  zip_paths?: string[]
+  // Workflow-specific fields
+  workflow_name?: string
+  artifact_names?: string[]
 }
 
 interface RepoConfigsProps {
@@ -40,11 +38,15 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
   const [isEditing, setIsEditing] = useState(false)
   const [formData, setFormData] = useState({
     repo: '',
+    build_mode: 'docker' as string,
     custom_script: '',
     wpcli_commands: '',
-    repo_zips: [] as string[]
+    repo_zips: [] as string[],
+    workflow_name: '',
+    artifact_names: [] as string[]
   })
   const [newZipPath, setNewZipPath] = useState('')
+  const [newArtifactName, setNewArtifactName] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
@@ -132,17 +134,29 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
   const handleEdit = (config: RepoConfig) => {
     setFormData({
       repo: config.repo,
-      custom_script: config.custom_script,
+      build_mode: config.build_mode,
+      custom_script: config.custom_script || '',
       wpcli_commands: config.wpcli_commands,
-      repo_zips: config.repo_zips.map(zip => zip.zip_path)
+      repo_zips: config.zip_paths || [],
+      workflow_name: config.workflow_name || '',
+      artifact_names: config.artifact_names || []
     })
     setIsEditing(true)
   }
 
   const handleCancelEdit = () => {
     setIsEditing(false)
-    setFormData({ repo: '', custom_script: '', wpcli_commands: '', repo_zips: [] })
+    setFormData({ 
+      repo: '', 
+      build_mode: 'docker', 
+      custom_script: '', 
+      wpcli_commands: '', 
+      repo_zips: [],
+      workflow_name: '',
+      artifact_names: []
+    })
     setNewZipPath('')
+    setNewArtifactName('')
     setError('')
   }
 
@@ -168,6 +182,31 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
     if (e.key === 'Enter') {
       e.preventDefault()
       addZipPath()
+    }
+  }
+
+  const addArtifactName = () => {
+    const trimmedName = newArtifactName.trim()
+    if (trimmedName && !formData.artifact_names.includes(trimmedName)) {
+      setFormData({
+        ...formData,
+        artifact_names: [...formData.artifact_names, trimmedName]
+      })
+      setNewArtifactName('')
+    }
+  }
+
+  const removeArtifactName = (nameToRemove: string) => {
+    setFormData({
+      ...formData,
+      artifact_names: formData.artifact_names.filter(name => name !== nameToRemove)
+    })
+  }
+
+  const handleArtifactNameKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      addArtifactName()
     }
   }
 
@@ -298,7 +337,12 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                           selectedConfig?.id === config.id ? 'bg-blue-50 border-l-4 border-l-blue-500' : ''
                         }`}
                       >
-                        <div className="font-medium text-gray-900">{config.repo}</div>
+                        <div className="flex items-center justify-between">
+                          <div className="font-medium text-gray-900">{config.repo}</div>
+                          <Badge variant={config.build_mode === 'docker' ? 'default' : 'secondary'} className="text-xs">
+                            {config.build_mode === 'docker' ? '🐳 Docker' : '⚙️ Workflow'}
+                          </Badge>
+                        </div>
                       </button>
                     ))}
                   </div>
@@ -349,15 +393,37 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                             placeholder="e.g., username/repository-name"
                             required
                           />
-                          <p className="mt-1 text-xs text-gray-500">
-                            Repository name will be converted to lowercase
-                          </p>
-                        </div>
+                           <p className="mt-1 text-xs text-gray-500">
+                             Repository name will be converted to lowercase
+                           </p>
+                         </div>
 
-                        <div>
-                          <label htmlFor="custom_script" className="block text-sm font-medium text-gray-700 mb-2">
-                            Custom Script
-                          </label>
+                         <div>
+                           <label htmlFor="build_mode" className="block text-sm font-medium text-gray-700 mb-2">
+                             Build Mode *
+                           </label>
+                           <select
+                             id="build_mode"
+                             value={formData.build_mode}
+                             onChange={(e) => setFormData({ ...formData, build_mode: e.target.value })}
+                             className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                             required
+                           >
+                             <option value="docker">🐳 Docker Build</option>
+                             <option value="github_workflow">⚙️ GitHub Workflow</option>
+                           </select>
+                           <p className="mt-1 text-xs text-gray-500">
+                             Choose how deployments are triggered and built
+                           </p>
+                         </div>
+
+                         {/* Docker Build Fields */}
+                         {formData.build_mode === 'docker' && (
+                           <>
+                             <div>
+                               <label htmlFor="custom_script" className="block text-sm font-medium text-gray-700 mb-2">
+                                 Custom Script
+                               </label>
                           <Textarea
                             id="custom_script"
                             value={formData.custom_script}
@@ -434,12 +500,103 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                               </div>
                             )}
                           </div>
-                          <p className="mt-1 text-xs text-gray-500">
-                            At least one zip file path is required. Press Enter or click Add to include each path.
-                          </p>
-                        </div>
+                           <p className="mt-1 text-xs text-gray-500">
+                             At least one zip file path is required. Press Enter or click Add to include each path.
+                           </p>
+                         </div>
+                         </>
+                         )}
 
-                        {/* Form Actions */}
+                         {/* GitHub Workflow Fields */}
+                         {formData.build_mode === 'github_workflow' && (
+                           <>
+                             <div>
+                               <label htmlFor="workflow_name" className="block text-sm font-medium text-gray-700 mb-2">
+                                 Workflow Name
+                               </label>
+                               <Input
+                                 id="workflow_name"
+                                 type="text"
+                                 value={formData.workflow_name}
+                                 onChange={(e) => setFormData({ ...formData, workflow_name: e.target.value })}
+                                 placeholder="e.g., Build Plugin (optional)"
+                               />
+                               <p className="mt-1 text-xs text-gray-500">
+                                 Optional. Leave empty to process any successful workflow.
+                               </p>
+                             </div>
+
+                             <div>
+                               <label htmlFor="artifact_names" className="block text-sm font-medium text-gray-700 mb-2">
+                                 Artifact Names *
+                               </label>
+                               <div className="space-y-3">
+                                 <div className="flex gap-2">
+                                   <Input
+                                     id="artifact_names"
+                                     type="text"
+                                     value={newArtifactName}
+                                     onChange={(e) => setNewArtifactName(e.target.value)}
+                                     onKeyDown={handleArtifactNameKeyDown}
+                                     placeholder="Enter artifact name..."
+                                     className="flex-1"
+                                   />
+                                   <Button
+                                     type="button"
+                                     onClick={addArtifactName}
+                                     variant="outline"
+                                     disabled={!newArtifactName.trim()}
+                                   >
+                                     Add
+                                   </Button>
+                                 </div>
+                                 
+                                 {formData.artifact_names.length > 0 && (
+                                   <div className="flex flex-wrap gap-2">
+                                     {formData.artifact_names.map((artifactName, index) => (
+                                       <Badge
+                                         key={index}
+                                         variant="secondary"
+                                         className="flex items-center gap-1"
+                                       >
+                                         <span className="font-mono text-xs">{artifactName}</span>
+                                         <button
+                                           type="button"
+                                           onClick={() => removeArtifactName(artifactName)}
+                                           className="ml-1 hover:text-red-600"
+                                         >
+                                           ×
+                                         </button>
+                                       </Badge>
+                                     ))}
+                                   </div>
+                                 )}
+                               </div>
+                               <p className="mt-1 text-xs text-gray-500">
+                                 At least one artifact name is required. Press Enter or click Add to include each name.
+                               </p>
+                             </div>
+
+                             <div>
+                               <label htmlFor="wpcli_commands" className="block text-sm font-medium text-gray-700 mb-2">
+                                 WP-CLI Commands
+                               </label>
+                               <Textarea
+                                 id="wpcli_commands"
+                                 value={formData.wpcli_commands}
+                                 onChange={(e) => setFormData({ ...formData, wpcli_commands: e.target.value })}
+                                 placeholder="Enter WP-CLI commands (one per line)..."
+                                 rows={8}
+                                 className="font-mono text-sm"
+                               />
+                               <p className="mt-1 text-xs text-gray-500">
+                                 Optional. These WP-CLI commands will be executed after deployment.
+                               </p>
+                             </div>
+                           </>
+                         )}
+
+                         {/* Form Actions */}
                         <div className="flex justify-end space-x-4 pt-6 border-t">
                           <Button
                             type="button"
@@ -465,9 +622,22 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                         </div>
                       </form>
                     ) : (
-                      /* Configuration Details */
-                      <div className="space-y-6">
-                        {/* Custom Script Section */}
+                       /* Configuration Details */
+                       <div className="space-y-6">
+                         {/* Build Mode Section */}
+                         <div>
+                           <h3 className="text-lg font-medium text-gray-900 mb-3">Build Mode</h3>
+                           <div className="bg-gray-50 p-4 rounded-md">
+                             <Badge variant={selectedConfig.build_mode === 'docker' ? 'default' : 'secondary'} className="text-sm">
+                               {selectedConfig.build_mode === 'docker' ? '🐳 Docker Build' : '⚙️ GitHub Workflow'}
+                             </Badge>
+                           </div>
+                         </div>
+
+                         {/* Docker Build Configuration */}
+                         {selectedConfig.build_mode === 'docker' && (
+                           <>
+                             {/* Custom Script Section */}
                         <div>
                           <h3 className="text-lg font-medium text-gray-900 mb-3">Custom Script</h3>
                           {selectedConfig.custom_script ? (
@@ -481,48 +651,95 @@ export default function RepoConfigs({ user, onLogout }: RepoConfigsProps) {
                               No custom script configured
                             </div>
                           )}
-                        </div>
+                         </div>
 
-                        {/* WP-CLI Commands Section */}
-                        <div>
-                          <h3 className="text-lg font-medium text-gray-900 mb-3">WP-CLI Commands</h3>
-                          {selectedConfig.wpcli_commands ? (
-                            <div className="bg-gray-50 p-4 rounded-md">
-                              <pre className="text-sm text-gray-700 whitespace-pre-wrap font-mono">
-                                {selectedConfig.wpcli_commands}
-                              </pre>
-                            </div>
-                          ) : (
-                            <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
-                              No WP-CLI commands configured
-                            </div>
-                          )}
-                        </div>
+                         {/* Repository Zip Files Section */}
+                             <div>
+                               <h3 className="text-lg font-medium text-gray-900 mb-3">Repository Zip Files</h3>
+                               {selectedConfig.zip_paths && selectedConfig.zip_paths.length > 0 ? (
+                                 <div className="bg-gray-50 p-4 rounded-md">
+                                   <div className="flex flex-wrap gap-2">
+                                     {selectedConfig.zip_paths.map((zipPath, index) => (
+                                       <Badge
+                                         key={index}
+                                         variant="outline"
+                                         className="font-mono text-xs"
+                                       >
+                                         {zipPath}
+                                       </Badge>
+                                     ))}
+                                   </div>
+                                 </div>
+                               ) : (
+                                 <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
+                                   No zip files configured
+                                 </div>
+                               )}
+                             </div>
+                         </>
+                         )}
 
-                        {/* Repository Zip Files Section */}
-                        <div>
-                          <h3 className="text-lg font-medium text-gray-900 mb-3">Repository Zip Files</h3>
-                          {selectedConfig.repo_zips && selectedConfig.repo_zips.length > 0 ? (
-                            <div className="bg-gray-50 p-4 rounded-md">
-                              <div className="flex flex-wrap gap-2">
-                                {selectedConfig.repo_zips.map((repoZip) => (
-                                  <Badge
-                                    key={repoZip.id}
-                                    variant="outline"
-                                    className="font-mono text-xs"
-                                  >
-                                    {repoZip.zip_path}
-                                  </Badge>
-                                ))}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
-                              No zip files configured
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                         {/* GitHub Workflow Configuration */}
+                         {selectedConfig.build_mode === 'github_workflow' && (
+                           <>
+                             {/* Workflow Name Section */}
+                             <div>
+                               <h3 className="text-lg font-medium text-gray-900 mb-3">Workflow Name</h3>
+                               {selectedConfig.workflow_name ? (
+                                 <div className="bg-gray-50 p-4 rounded-md">
+                                   <span className="text-sm text-gray-700 font-mono">
+                                     {selectedConfig.workflow_name}
+                                   </span>
+                                 </div>
+                               ) : (
+                                 <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
+                                   Any workflow (no specific name filter)
+                                 </div>
+                               )}
+                             </div>
+
+                             {/* Artifact Names Section */}
+                             <div>
+                               <h3 className="text-lg font-medium text-gray-900 mb-3">Artifact Names</h3>
+                               {selectedConfig.artifact_names && selectedConfig.artifact_names.length > 0 ? (
+                                 <div className="bg-gray-50 p-4 rounded-md">
+                                   <div className="flex flex-wrap gap-2">
+                                     {selectedConfig.artifact_names.map((artifactName, index) => (
+                                       <Badge
+                                         key={index}
+                                         variant="outline"
+                                         className="font-mono text-xs"
+                                       >
+                                         {artifactName}
+                                       </Badge>
+                                     ))}
+                                   </div>
+                                 </div>
+                               ) : (
+                                 <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
+                                   No artifact names configured
+                                 </div>
+                               )}
+                             </div>
+                           </>
+                         )}
+
+                         {/* WP-CLI Commands Section (for both modes) */}
+                         <div>
+                           <h3 className="text-lg font-medium text-gray-900 mb-3">WP-CLI Commands</h3>
+                           {selectedConfig.wpcli_commands ? (
+                             <div className="bg-gray-50 p-4 rounded-md">
+                               <pre className="text-sm text-gray-700 whitespace-pre-wrap font-mono">
+                                 {selectedConfig.wpcli_commands}
+                               </pre>
+                             </div>
+                           ) : (
+                             <div className="bg-gray-50 p-4 rounded-md text-gray-500 text-center">
+                               No WP-CLI commands configured
+                             </div>
+                           )}
+                         </div>
+                       </div>
                     )}
                   </CardContent>
                 </Card>

@@ -10,19 +10,19 @@ import (
 )
 
 func validateZipPaths(zipPaths []string) ([]string, error) {
-    var validPaths []string
+	var validPaths []string
 
-    for _, zipPath := range zipPaths {
-        if strings.TrimSpace(zipPath) != "" {
-            validPaths = append(validPaths, zipPath)
-        }
-    }
+	for _, zipPath := range zipPaths {
+		if strings.TrimSpace(zipPath) != "" {
+			validPaths = append(validPaths, zipPath)
+		}
+	}
 
-    if len(validPaths) == 0 {
-        return nil, errors.New("repo_zips array cannot be empty")
-    }
+	if len(validPaths) == 0 {
+		return nil, errors.New("repo_zips array cannot be empty")
+	}
 
-    return validPaths, nil
+	return validPaths, nil
 }
 
 func corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
@@ -353,8 +353,8 @@ func handleRepoConfigs(w http.ResponseWriter, r *http.Request) {
 
 func getRepoConfigs(w http.ResponseWriter, r *http.Request) {
 	rows, err := db.Query(`
-		SELECT id, repo, custom_script, wpcli_commands, created_at 
-		FROM repo_configs 
+		SELECT id, repo, build_mode, wpcli_commands, created_at 
+		FROM repositories 
 		ORDER BY created_at DESC
 	`)
 	if err != nil {
@@ -363,40 +363,68 @@ func getRepoConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	var configs []RepoConfig
+	var configs []RepoConfigResponse
 	for rows.Next() {
-		var config RepoConfig
-		err := rows.Scan(&config.ID, &config.Repo, &config.CustomScript, &config.WpcliCommands, &config.CreatedAt)
+		var config RepoConfigResponse
+		err := rows.Scan(&config.ID, &config.Repo, &config.BuildMode, &config.WpcliCommands, &config.CreatedAt)
 		if err != nil {
 			http.Error(w, `{"error":"Failed to scan repo config"}`, http.StatusInternalServerError)
 			return
 		}
 
-		zipRows, err := db.Query(`
-			SELECT id, repo_config_id, zip_path, created_at 
-			FROM repo_zips 
-			WHERE repo_config_id = ?
-			ORDER BY created_at DESC
-		`, config.ID)
-		if err != nil {
-			http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
-			return
-		}
+		if config.BuildMode == "docker" {
+			// Fetch Docker configuration
+			var customScript string
+			var zipPathsJSON string
+			err := db.QueryRow(`
+				SELECT custom_script, zip_paths 
+				FROM docker_build_configs 
+				WHERE repository_id = ?
+			`, config.ID).Scan(&customScript, &zipPathsJSON)
 
-		var repoZips []RepoZip
-		for zipRows.Next() {
-			var repoZip RepoZip
-			err := zipRows.Scan(&repoZip.ID, &repoZip.RepoConfigID, &repoZip.ZipPath, &repoZip.CreatedAt)
 			if err != nil {
-				zipRows.Close()
-				http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
+				http.Error(w, `{"error":"Failed to fetch docker config"}`, http.StatusInternalServerError)
 				return
 			}
-			repoZips = append(repoZips, repoZip)
-		}
-		zipRows.Close()
 
-		config.RepoZips = repoZips
+			config.CustomScript = &customScript
+
+			// Parse zip paths JSON
+			var zipPaths []string
+			if err := json.Unmarshal([]byte(zipPathsJSON), &zipPaths); err != nil {
+				http.Error(w, `{"error":"Failed to parse zip paths"}`, http.StatusInternalServerError)
+				return
+			}
+			config.ZipPaths = zipPaths
+
+		} else if config.BuildMode == "github_workflow" {
+			// Fetch GitHub workflow configuration
+			var workflowName sql.NullString
+			var artifactNamesJSON string
+			err := db.QueryRow(`
+				SELECT workflow_name, artifact_names 
+				FROM github_workflow_configs 
+				WHERE repository_id = ?
+			`, config.ID).Scan(&workflowName, &artifactNamesJSON)
+
+			if err != nil {
+				http.Error(w, `{"error":"Failed to fetch workflow config"}`, http.StatusInternalServerError)
+				return
+			}
+
+			if workflowName.Valid {
+				config.WorkflowName = &workflowName.String
+			}
+
+			// Parse artifact names JSON
+			var artifactNames []string
+			if err := json.Unmarshal([]byte(artifactNamesJSON), &artifactNames); err != nil {
+				http.Error(w, `{"error":"Failed to parse artifact names"}`, http.StatusInternalServerError)
+				return
+			}
+			config.ArtifactNames = artifactNames
+		}
+
 		configs = append(configs, config)
 	}
 
@@ -407,9 +435,12 @@ func getRepoConfigs(w http.ResponseWriter, r *http.Request) {
 func createRepoConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Repo          string   `json:"repo"`
+		BuildMode     string   `json:"build_mode"`
 		CustomScript  string   `json:"custom_script"`
 		WpcliCommands string   `json:"wpcli_commands"`
 		RepoZips      []string `json:"repo_zips"`
+		WorkflowName  *string  `json:"workflow_name"`
+		ArtifactNames []string `json:"artifact_names"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -422,75 +453,128 @@ func createRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	validZips, err := validateZipPaths(req.RepoZips)
-	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+	if req.BuildMode == "" {
+		req.BuildMode = "docker" // Default to docker for backward compatibility
+	}
+
+	if req.BuildMode != "docker" && req.BuildMode != "github_workflow" {
+		http.Error(w, `{"error":"Build mode must be 'docker' or 'github_workflow'"}`, http.StatusBadRequest)
 		return
 	}
 
+	// Validate based on build mode
+	if req.BuildMode == "docker" {
+		validZips, err := validateZipPaths(req.RepoZips)
+		if err != nil {
+			http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		req.RepoZips = validZips
+	} else if req.BuildMode == "github_workflow" {
+		if len(req.ArtifactNames) == 0 {
+			http.Error(w, `{"error":"Artifact names are required for GitHub workflow mode"}`, http.StatusBadRequest)
+			return
+		}
+	}
+
+	// Create repository record
 	result, err := db.Exec(`
-		INSERT INTO repo_configs (repo, custom_script, wpcli_commands) 
+		INSERT INTO repositories (repo, build_mode, wpcli_commands) 
 		VALUES (?, ?, ?)
-	`, strings.ToLower(req.Repo), req.CustomScript, req.WpcliCommands)
+	`, strings.ToLower(req.Repo), req.BuildMode, req.WpcliCommands)
 
 	if err != nil {
-		http.Error(w, `{"error":"Failed to create repo config"}`, http.StatusInternalServerError)
+		http.Error(w, `{"error":"Failed to create repository"}`, http.StatusInternalServerError)
 		return
 	}
 
 	id, err := result.LastInsertId()
 	if err != nil {
-		http.Error(w, `{"error":"Failed to get config ID"}`, http.StatusInternalServerError)
+		http.Error(w, `{"error":"Failed to get repository ID"}`, http.StatusInternalServerError)
 		return
 	}
 
-	for _, zipPath := range validZips {
+	// Create mode-specific configuration
+	if req.BuildMode == "docker" {
+		zipPathsJSON, _ := json.Marshal(req.RepoZips)
 		_, err = db.Exec(`
-			INSERT INTO repo_zips (repo_config_id, zip_path) 
-			VALUES (?, ?)
-		`, id, zipPath)
+			INSERT INTO docker_build_configs (repository_id, custom_script, zip_paths) 
+			VALUES (?, ?, ?)
+		`, id, req.CustomScript, string(zipPathsJSON))
 
 		if err != nil {
-			http.Error(w, `{"error":"Failed to create repo zip"}`, http.StatusInternalServerError)
+			http.Error(w, `{"error":"Failed to create docker config"}`, http.StatusInternalServerError)
+			return
+		}
+	} else if req.BuildMode == "github_workflow" {
+		artifactNamesJSON, _ := json.Marshal(req.ArtifactNames)
+		_, err = db.Exec(`
+			INSERT INTO github_workflow_configs (repository_id, workflow_name, artifact_names) 
+			VALUES (?, ?, ?)
+		`, id, req.WorkflowName, string(artifactNamesJSON))
+
+		if err != nil {
+			http.Error(w, `{"error":"Failed to create workflow config"}`, http.StatusInternalServerError)
 			return
 		}
 	}
 
-	var config RepoConfig
+	// Fetch created configuration
+	var config RepoConfigResponse
 	err = db.QueryRow(`
-		SELECT id, repo, custom_script, wpcli_commands, created_at 
-		FROM repo_configs WHERE id = ?
-	`, id).Scan(&config.ID, &config.Repo, &config.CustomScript, &config.WpcliCommands, &config.CreatedAt)
+		SELECT id, repo, build_mode, wpcli_commands, created_at 
+		FROM repositories WHERE id = ?
+	`, id).Scan(&config.ID, &config.Repo, &config.BuildMode, &config.WpcliCommands, &config.CreatedAt)
 
 	if err != nil {
 		http.Error(w, `{"error":"Failed to fetch created config"}`, http.StatusInternalServerError)
 		return
 	}
 
-	zipRows, err := db.Query(`
-		SELECT id, repo_config_id, zip_path, created_at 
-		FROM repo_zips 
-		WHERE repo_config_id = ?
-		ORDER BY created_at DESC
-	`, config.ID)
-	if err != nil {
-		http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
-		return
-	}
-	defer zipRows.Close()
+	// Fetch mode-specific configuration
+	if config.BuildMode == "docker" {
+		var customScript string
+		var zipPathsJSON string
+		err := db.QueryRow(`
+			SELECT custom_script, zip_paths 
+			FROM docker_build_configs 
+			WHERE repository_id = ?
+		`, config.ID).Scan(&customScript, &zipPathsJSON)
 
-	var repoZips []RepoZip
-	for zipRows.Next() {
-		var repoZip RepoZip
-		err := zipRows.Scan(&repoZip.ID, &repoZip.RepoConfigID, &repoZip.ZipPath, &repoZip.CreatedAt)
 		if err != nil {
-			http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
+			http.Error(w, `{"error":"Failed to fetch docker config"}`, http.StatusInternalServerError)
 			return
 		}
-		repoZips = append(repoZips, repoZip)
-	}
 
-	config.RepoZips = repoZips
+		config.CustomScript = &customScript
+
+		// Parse zip paths JSON
+		var zipPaths []string
+		json.Unmarshal([]byte(zipPathsJSON), &zipPaths)
+		config.ZipPaths = zipPaths
+
+	} else if config.BuildMode == "github_workflow" {
+		var workflowName sql.NullString
+		var artifactNamesJSON string
+		err := db.QueryRow(`
+			SELECT workflow_name, artifact_names 
+			FROM github_workflow_configs 
+			WHERE repository_id = ?
+		`, config.ID).Scan(&workflowName, &artifactNamesJSON)
+
+		if err != nil {
+			http.Error(w, `{"error":"Failed to fetch workflow config"}`, http.StatusInternalServerError)
+			return
+		}
+
+		if workflowName.Valid {
+			config.WorkflowName = &workflowName.String
+		}
+
+		var artifactNames []string
+		json.Unmarshal([]byte(artifactNamesJSON), &artifactNames)
+		config.ArtifactNames = artifactNames
+	}
 
 	wsHub.broadcastMessage("config_created", config)
 
@@ -509,9 +593,12 @@ func updateRepoConfig(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		Repo          string   `json:"repo"`
+		BuildMode     string   `json:"build_mode"`
 		CustomScript  string   `json:"custom_script"`
 		WpcliCommands string   `json:"wpcli_commands"`
 		RepoZips      []string `json:"repo_zips"`
+		WorkflowName  *string  `json:"workflow_name"`
+		ArtifactNames []string `json:"artifact_names"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -519,140 +606,173 @@ func updateRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	validZips, err := validateZipPaths(req.RepoZips)
+	// Get current repository to check build mode
+	var currentBuildMode string
+	err = db.QueryRow(`SELECT build_mode FROM repositories WHERE id = ?`, id).Scan(&currentBuildMode)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		http.Error(w, `{"error":"Repository not found"}`, http.StatusNotFound)
 		return
 	}
 
-	// Fetch current repo_zips for this config
-	currentZipRows, err := db.Query(`
-		SELECT id, zip_path 
-		FROM repo_zips 
-		WHERE repo_config_id = ?
-	`, id)
-	if err != nil {
-		http.Error(w, `{"error":"Failed to fetch current repo zips"}`, http.StatusInternalServerError)
-		return
-	}
-
-	var currentZips []struct {
-		ID      int
-		ZipPath string
-	}
-	for currentZipRows.Next() {
-		var zip struct {
-			ID      int
-			ZipPath string
-		}
-		err := currentZipRows.Scan(&zip.ID, &zip.ZipPath)
-		if err != nil {
-			currentZipRows.Close()
-			http.Error(w, `{"error":"Failed to scan current repo zip"}`, http.StatusInternalServerError)
+	// If build mode is changing, validate and handle the switch
+	if req.BuildMode != "" && req.BuildMode != currentBuildMode {
+		if req.BuildMode != "docker" && req.BuildMode != "github_workflow" {
+			http.Error(w, `{"error":"Build mode must be 'docker' or 'github_workflow'"}`, http.StatusBadRequest)
 			return
 		}
-		currentZips = append(currentZips, zip)
-	}
-	currentZipRows.Close()
 
-	// Create maps for efficient lookup
-	newZipPathsMap := make(map[string]bool)
-	for _, zipPath := range validZips {
-		newZipPathsMap[zipPath] = true
-	}
-
-	currentZipPathsMap := make(map[string]int)
-	for _, zip := range currentZips {
-		currentZipPathsMap[zip.ZipPath] = zip.ID
+		// Delete old config
+		if currentBuildMode == "docker" {
+			db.Exec(`DELETE FROM docker_build_configs WHERE repository_id = ?`, id)
+		} else if currentBuildMode == "github_workflow" {
+			db.Exec(`DELETE FROM github_workflow_configs WHERE repository_id = ?`, id)
+		}
+		currentBuildMode = req.BuildMode
+	} else {
+		req.BuildMode = currentBuildMode
 	}
 
-	// Find repo_zips to delete (current ones not in new array)
-	var zipsToDelete []int
-	for _, zip := range currentZips {
-		if !newZipPathsMap[zip.ZipPath] {
-			zipsToDelete = append(zipsToDelete, zip.ID)
+	// Validate based on build mode
+	if req.BuildMode == "docker" {
+		validZips, err := validateZipPaths(req.RepoZips)
+		if err != nil {
+			http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		req.RepoZips = validZips
+	} else if req.BuildMode == "github_workflow" {
+		if len(req.ArtifactNames) == 0 {
+			http.Error(w, `{"error":"Artifact names are required for GitHub workflow mode"}`, http.StatusBadRequest)
+			return
 		}
 	}
 
-	// Find zip paths to add (new ones not in current)
-	var zipPathsToAdd []string
-	for _, zipPath := range validZips {
-		if _, exists := currentZipPathsMap[zipPath]; !exists {
-			zipPathsToAdd = append(zipPathsToAdd, zipPath)
-		}
-	}
-
-	// Update repo config first
+	// Update repository record
 	_, err = db.Exec(`
-		UPDATE repo_configs 
-		SET repo = ?, custom_script = ?, wpcli_commands = ? 
+		UPDATE repositories 
+		SET repo = ?, build_mode = ?, wpcli_commands = ? 
 		WHERE id = ?
-	`, strings.ToLower(req.Repo), req.CustomScript, req.WpcliCommands, id)
+	`, strings.ToLower(req.Repo), req.BuildMode, req.WpcliCommands, id)
 
 	if err != nil {
-		http.Error(w, `{"error":"Failed to update repo config"}`, http.StatusInternalServerError)
+		http.Error(w, `{"error":"Failed to update repository"}`, http.StatusInternalServerError)
 		return
 	}
 
-	// Delete repo_zips that are no longer needed
-	for _, zipID := range zipsToDelete {
-		_, err = db.Exec(`DELETE FROM repo_zips WHERE id = ?`, zipID)
+	// Update or create mode-specific configuration
+	if req.BuildMode == "docker" {
+		zipPathsJSON, _ := json.Marshal(req.RepoZips)
+		// Try update first, then insert if not exists
+		result, err := db.Exec(`
+			UPDATE docker_build_configs 
+			SET custom_script = ?, zip_paths = ? 
+			WHERE repository_id = ?
+		`, req.CustomScript, string(zipPathsJSON), id)
+
 		if err != nil {
-			http.Error(w, `{"error":"Failed to delete repo zip"}`, http.StatusInternalServerError)
+			http.Error(w, `{"error":"Failed to update docker config"}`, http.StatusInternalServerError)
 			return
+		}
+
+		// If no rows affected, insert new config
+		rowsAffected, _ := result.RowsAffected()
+		if rowsAffected == 0 {
+			_, err = db.Exec(`
+				INSERT INTO docker_build_configs (repository_id, custom_script, zip_paths) 
+				VALUES (?, ?, ?)
+			`, id, req.CustomScript, string(zipPathsJSON))
+
+			if err != nil {
+				http.Error(w, `{"error":"Failed to create docker config"}`, http.StatusInternalServerError)
+				return
+			}
+		}
+
+	} else if req.BuildMode == "github_workflow" {
+		artifactNamesJSON, _ := json.Marshal(req.ArtifactNames)
+		// Try update first, then insert if not exists
+		result, err := db.Exec(`
+			UPDATE github_workflow_configs 
+			SET workflow_name = ?, artifact_names = ? 
+			WHERE repository_id = ?
+		`, req.WorkflowName, string(artifactNamesJSON), id)
+
+		if err != nil {
+			http.Error(w, `{"error":"Failed to update workflow config"}`, http.StatusInternalServerError)
+			return
+		}
+
+		// If no rows affected, insert new config
+		rowsAffected, _ := result.RowsAffected()
+		if rowsAffected == 0 {
+			_, err = db.Exec(`
+				INSERT INTO github_workflow_configs (repository_id, workflow_name, artifact_names) 
+				VALUES (?, ?, ?)
+			`, id, req.WorkflowName, string(artifactNamesJSON))
+
+			if err != nil {
+				http.Error(w, `{"error":"Failed to create workflow config"}`, http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 
-	// Add new repo_zips
-	for _, zipPath := range zipPathsToAdd {
-		_, err = db.Exec(`
-			INSERT INTO repo_zips (repo_config_id, zip_path) 
-			VALUES (?, ?)
-		`, id, zipPath)
-
-		if err != nil {
-			http.Error(w, `{"error":"Failed to create repo zip"}`, http.StatusInternalServerError)
-			return
-		}
-	}
-
-	// Fetch updated config
-	var config RepoConfig
+	// Fetch updated configuration
+	var config RepoConfigResponse
 	err = db.QueryRow(`
-		SELECT id, repo, custom_script, wpcli_commands, created_at 
-		FROM repo_configs WHERE id = ?
-	`, id).Scan(&config.ID, &config.Repo, &config.CustomScript, &config.WpcliCommands, &config.CreatedAt)
+		SELECT id, repo, build_mode, wpcli_commands, created_at 
+		FROM repositories WHERE id = ?
+	`, id).Scan(&config.ID, &config.Repo, &config.BuildMode, &config.WpcliCommands, &config.CreatedAt)
 
 	if err != nil {
 		http.Error(w, `{"error":"Failed to fetch updated config"}`, http.StatusInternalServerError)
 		return
 	}
 
-	// Fetch all repo_zips for the updated config
-	zipRows, err := db.Query(`
-		SELECT id, repo_config_id, zip_path, created_at 
-		FROM repo_zips 
-		WHERE repo_config_id = ?
-		ORDER BY created_at DESC
-	`, config.ID)
-	if err != nil {
-		http.Error(w, `{"error":"Failed to fetch repo zips"}`, http.StatusInternalServerError)
-		return
-	}
-	defer zipRows.Close()
+	// Fetch mode-specific configuration
+	if config.BuildMode == "docker" {
+		var customScript string
+		var zipPathsJSON string
+		err := db.QueryRow(`
+			SELECT custom_script, zip_paths 
+			FROM docker_build_configs 
+			WHERE repository_id = ?
+		`, config.ID).Scan(&customScript, &zipPathsJSON)
 
-	var repoZips []RepoZip
-	for zipRows.Next() {
-		var repoZip RepoZip
-		err := zipRows.Scan(&repoZip.ID, &repoZip.RepoConfigID, &repoZip.ZipPath, &repoZip.CreatedAt)
 		if err != nil {
-			http.Error(w, `{"error":"Failed to scan repo zip"}`, http.StatusInternalServerError)
+			http.Error(w, `{"error":"Failed to fetch docker config"}`, http.StatusInternalServerError)
 			return
 		}
-		repoZips = append(repoZips, repoZip)
-	}
 
-	config.RepoZips = repoZips
+		config.CustomScript = &customScript
+
+		// Parse zip paths JSON
+		var zipPaths []string
+		json.Unmarshal([]byte(zipPathsJSON), &zipPaths)
+		config.ZipPaths = zipPaths
+
+	} else if config.BuildMode == "github_workflow" {
+		var workflowName sql.NullString
+		var artifactNamesJSON string
+		err := db.QueryRow(`
+			SELECT workflow_name, artifact_names 
+			FROM github_workflow_configs 
+			WHERE repository_id = ?
+		`, config.ID).Scan(&workflowName, &artifactNamesJSON)
+
+		if err != nil {
+			http.Error(w, `{"error":"Failed to fetch workflow config"}`, http.StatusInternalServerError)
+			return
+		}
+
+		if workflowName.Valid {
+			config.WorkflowName = &workflowName.String
+		}
+
+		var artifactNames []string
+		json.Unmarshal([]byte(artifactNamesJSON), &artifactNames)
+		config.ArtifactNames = artifactNames
+	}
 
 	wsHub.broadcastMessage("config_updated", config)
 
@@ -668,11 +788,11 @@ func deleteRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var config RepoConfig
+	var config RepoConfigResponse
 	err = db.QueryRow(`
-		SELECT id, repo, custom_script, wpcli_commands, created_at 
-		FROM repo_configs WHERE id = ?
-	`, id).Scan(&config.ID, &config.Repo, &config.CustomScript, &config.WpcliCommands, &config.CreatedAt)
+		SELECT id, repo, build_mode, wpcli_commands, created_at 
+		FROM repositories WHERE id = ?
+	`, id).Scan(&config.ID, &config.Repo, &config.BuildMode, &config.WpcliCommands, &config.CreatedAt)
 
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -683,15 +803,17 @@ func deleteRepoConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = db.Exec("DELETE FROM repo_zips WHERE repo_config_id = ?", id)
-	if err != nil {
-		http.Error(w, `{"error":"Failed to delete repo zips"}`, http.StatusInternalServerError)
-		return
+	// The CASCADE DELETE will automatically remove docker_build_configs and github_workflow_configs
+	// But let's be explicit for clarity
+	if config.BuildMode == "docker" {
+		db.Exec("DELETE FROM docker_build_configs WHERE repository_id = ?", id)
+	} else if config.BuildMode == "github_workflow" {
+		db.Exec("DELETE FROM github_workflow_configs WHERE repository_id = ?", id)
 	}
 
-	_, err = db.Exec("DELETE FROM repo_configs WHERE id = ?", id)
+	_, err = db.Exec("DELETE FROM repositories WHERE id = ?", id)
 	if err != nil {
-		http.Error(w, `{"error":"Failed to delete config"}`, http.StatusInternalServerError)
+		http.Error(w, `{"error":"Failed to delete repository"}`, http.StatusInternalServerError)
 		return
 	}
 
