@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useLocation } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -34,10 +34,12 @@ interface RepoConfigFormProps {
 
 export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) {
   const navigate = useNavigate()
+  const location = useLocation()
   const { id } = useParams()
   const isEditing = !!id
   
   const [config, setConfig] = useState<RepoConfig | null>(null)
+  const [loading, setLoading] = useState(isEditing)
   const [formData, setFormData] = useState({
     repo: '',
     build_mode: 'docker' as string,
@@ -49,15 +51,21 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
   })
   const [newZipPath, setNewZipPath] = useState('')
   const [newArtifactName, setNewArtifactName] = useState('')
-  const [loading, setLoading] = useState(isEditing)
+  // Removed redundant loading state
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (isEditing && id) {
       loadConfig(parseInt(id))
+    } else {
+      // Pre-fill repo name if passed from location state (e.g., from Project page)
+      const stateRepo = location.state?.repo
+      if (stateRepo) {
+        setFormData(prev => ({ ...prev, repo: stateRepo }))
+      }
     }
-  }, [id, isEditing])
+  }, [id, isEditing, location.state])
 
   const addZipPath = () => {
     const trimmedPath = newZipPath.trim()
@@ -153,12 +161,16 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
         // Update existing config
         await api.put(`/api/repo-configs/${config.id}`, dataToSubmit)
       } else {
-        // Create new config
+        // Create new project
         await api.post('/api/repo-configs', dataToSubmit)
       }
 
-      // Navigate back to repo configs page
-      navigate('/repo-configs')
+      // Navigate back to appropriate page
+      if (isEditing && config) {
+        navigate(`/project/${encodeURIComponent(config.repo)}`)
+      } else {
+        navigate('/')
+      }
     } catch (error: any) {
       setError(error.response?.data?.error || 'Failed to save configuration')
     } finally {
@@ -189,15 +201,12 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
           <div className="flex justify-between items-center py-6">
             <div className="flex items-center space-x-4">
               <h1 className="text-2xl font-bold text-gray-900">
-                {isEditing ? 'Edit Repository Configuration' : 'Add Repository Configuration'}
+                {isEditing ? 'Edit Project' : 'New Project'}
               </h1>
             </div>
             <div className="flex items-center space-x-4">
-              <Link to="/repo-configs">
-                <Button variant="outline">Back to Configs</Button>
-              </Link>
               <Link to="/">
-                <Button variant="outline">Dashboard</Button>
+                <Button variant="outline">Back to Dashboard</Button>
               </Link>
               <span className="text-gray-600">Welcome, {user.username}</span>
               <Button variant="outline" onClick={handleLogout}>
@@ -219,12 +228,12 @@ export default function RepoConfigForm({ user, onLogout }: RepoConfigFormProps) 
         <Card>
           <CardHeader>
             <CardTitle>
-              {isEditing ? `Edit Configuration for ${config?.repo}` : 'New Repository Configuration'}
+              {isEditing ? `Edit Project: ${config?.repo}` : 'New Project'}
             </CardTitle>
             <CardDescription>
               {isEditing 
-                ? 'Update the custom script and WP-CLI commands for this repository'
-                : 'Configure custom scripts and WP-CLI commands for a new repository'
+                ? 'Update the configuration for this project'
+                : 'Configure a new project with build settings and deployment scripts'
               }
             </CardDescription>
           </CardHeader>
@@ -465,7 +474,7 @@ wp rewrite flush"
 
               {/* Form Actions */}
               <div className="flex justify-end space-x-4 pt-6 border-t">
-                <Link to="/repo-configs">
+                <Link to={isEditing && config ? `/project/${encodeURIComponent(config.repo)}` : "/"}>
                   <Button
                     type="button"
                     variant="outline"
@@ -485,7 +494,7 @@ wp rewrite flush"
                     </>
                   ) : (
                     <>
-                      {isEditing ? 'Update Configuration' : 'Create Configuration'}
+                      {isEditing ? 'Update Project' : 'Create Project'}
                     </>
                   )}
                 </Button>

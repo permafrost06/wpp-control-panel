@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react'
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
-import RepoConfigs from './pages/RepoConfigs'
+import Project from './pages/Project'
+import ProjectConfig from './pages/ProjectConfig'
 import RepoConfigForm from './pages/RepoConfigForm'
 import { getCurrentUser, isAuthenticated } from './lib/api'
 
@@ -78,9 +79,10 @@ function App() {
     <Router>
       <Routes>
         <Route path="/" element={<Dashboard user={user} onLogout={handleLogout} />} />
-        <Route path="/repo-configs" element={<RepoConfigs user={user} onLogout={handleLogout} />} />
-        <Route path="/repo-configs/new" element={<RepoConfigForm user={user} onLogout={handleLogout} />} />
-        <Route path="/repo-configs/edit/:id" element={<RepoConfigForm user={user} onLogout={handleLogout} />} />
+        <Route path="/project/:repo" element={<Project user={user} onLogout={handleLogout} />} />
+        <Route path="/project/:repo/config" element={<ProjectConfig user={user} onLogout={handleLogout} />} />
+        <Route path="/new-project" element={<RepoConfigForm user={user} onLogout={handleLogout} />} />
+        <Route path="/edit-project/:id" element={<RepoConfigForm user={user} onLogout={handleLogout} />} />
         <Route path="*" element={<Navigate to="/" />} />
       </Routes>
     </Router>
