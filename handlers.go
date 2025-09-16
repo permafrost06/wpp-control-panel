@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -311,7 +312,7 @@ func deleteDeployment(w http.ResponseWriter, r *http.Request) {
 
 	var deployment Deployment
 	err = db.QueryRow(`
-		SELECT id, repo, branch, sitename, created_at 
+		SELECT id, repo, branch, sitename, created_at
 		FROM deployments WHERE id = ?
 	`, id).Scan(&deployment.ID, &deployment.Repo, &deployment.Branch, &deployment.Sitename, &deployment.CreatedAt)
 
@@ -324,9 +325,18 @@ func deleteDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Call wpp-deployer delete command with --force flag
+	cmd := exec.Command("wpp-deployer", "delete", deployment.Sitename, "--force")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		http.Error(w, `{"error":"Failed to delete site: `+string(output)+`"}`, http.StatusInternalServerError)
+		return
+	}
+
+	// Only remove from database if site deletion was successful
 	_, err = db.Exec("DELETE FROM deployments WHERE id = ?", id)
 	if err != nil {
-		http.Error(w, `{"error":"Failed to delete deployment"}`, http.StatusInternalServerError)
+		http.Error(w, `{"error":"Failed to delete deployment from database"}`, http.StatusInternalServerError)
 		return
 	}
 

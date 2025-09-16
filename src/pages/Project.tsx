@@ -3,6 +3,7 @@ import { Link, useParams, useNavigate } from 'react-router-dom'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { DropdownMenu, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import api from '@/lib/api'
 
 interface User {
@@ -42,6 +43,7 @@ export default function Project({ user, onLogout }: ProjectProps) {
   const [config, setConfig] = useState<RepoConfig | null>(null)
   const [deployments, setDeployments] = useState<Deployment[]>([])
   const [loading, setLoading] = useState(true)
+  const [deletingDeploymentId, setDeletingDeploymentId] = useState<number | null>(null)
   const [ws, setWs] = useState<WebSocket | null>(null)
   const [error, setError] = useState('')
 
@@ -164,7 +166,25 @@ export default function Project({ user, onLogout }: ProjectProps) {
     onLogout()
   }
 
-  // Removed handleDeleteProject - delete functionality is now only in ProjectConfig page
+  const handleDeleteDeployment = async (deploymentId: number, sitename: string) => {
+    if (!confirm(`Are you sure you want to delete the deployment for "${sitename}"? This will permanently remove the site and all its data.`)) {
+      return
+    }
+
+    setDeletingDeploymentId(deploymentId)
+    setError('')
+
+    try {
+      await api.delete(`/api/deployments/${deploymentId}`)
+      // The WebSocket will automatically refresh the data
+    } catch (error: any) {
+      console.error('Failed to delete deployment:', error)
+      const errorMessage = error.response?.data?.error || 'Failed to delete deployment'
+      setError(`Failed to delete deployment: ${errorMessage}`)
+    } finally {
+      setDeletingDeploymentId(null)
+    }
+  }
 
   if (loading) {
     return (
@@ -274,28 +294,49 @@ export default function Project({ user, onLogout }: ProjectProps) {
                         Deployed: {new Date(deployment.created_at).toLocaleDateString()}
                       </div>
                     </div>
-                    <div className="flex items-center space-x-3">
-                      <a
-                        href={`https://github.com/${deployment.repo}/tree/${deployment.branch}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-gray-600 hover:text-gray-800 transition-colors"
-                      >
-                        <Button variant="ghost" size="sm">
-                          View Branch
-                        </Button>
-                      </a>
-                      <a
-                        href={`https://${deployment.sitename}.nshlog.com/wp-admin/`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-blue-600 hover:text-blue-800 transition-colors"
-                      >
-                        <Button variant="outline" size="sm">
-                          WP Admin
-                        </Button>
-                      </a>
-                    </div>
+                     <div className="flex items-center space-x-3">
+                       <a
+                         href={`https://github.com/${deployment.repo}/tree/${deployment.branch}`}
+                         target="_blank"
+                         rel="noopener noreferrer"
+                         className="text-gray-600 hover:text-gray-800 transition-colors"
+                       >
+                         <Button variant="ghost" size="sm">
+                           View Branch
+                         </Button>
+                       </a>
+                       <a
+                         href={`https://${deployment.sitename}.nshlog.com/wp-admin/`}
+                         target="_blank"
+                         rel="noopener noreferrer"
+                         className="text-blue-600 hover:text-blue-800 transition-colors"
+                       >
+                         <Button variant="outline" size="sm">
+                           WP Admin
+                         </Button>
+                       </a>
+                       <DropdownMenu
+                         trigger={
+                           <Button
+                             variant="ghost"
+                             size="sm"
+                             className="p-2"
+                             disabled={deletingDeploymentId === deployment.id}
+                           >
+                             <span className="text-gray-600">
+                               {deletingDeploymentId === deployment.id ? '⏳' : '⋮'}
+                             </span>
+                           </Button>
+                         }
+                       >
+                         <DropdownMenuItem
+                           onClick={() => handleDeleteDeployment(deployment.id, deployment.sitename)}
+                           className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                         >
+                           {deletingDeploymentId === deployment.id ? 'Deleting...' : 'Delete Deployment'}
+                         </DropdownMenuItem>
+                       </DropdownMenu>
+                     </div>
                   </div>
                 ))}
               </div>
