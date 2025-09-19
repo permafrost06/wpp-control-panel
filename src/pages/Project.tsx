@@ -4,7 +4,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { DropdownMenu, DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { Select } from '@/components/ui/select'
 import api from '@/lib/api'
+import GitHubApiService, { GitHubBranch } from '@/lib/github-api'
 
 interface User {
   id: number
@@ -46,6 +48,14 @@ export default function Project({ user, onLogout }: ProjectProps) {
   const [deletingDeploymentId, setDeletingDeploymentId] = useState<number | null>(null)
   const [ws, setWs] = useState<WebSocket | null>(null)
   const [error, setError] = useState('')
+  
+  // New state for deployment functionality
+  const [branches, setBranches] = useState<GitHubBranch[]>([])
+  const [selectedBranch, setSelectedBranch] = useState<string>('')
+  const [loadingBranches, setLoadingBranches] = useState(false)
+  const [deploying, setDeploying] = useState(false)
+  const [deployError, setDeployError] = useState('')
+  const [deploySuccess, setDeploySuccess] = useState('')
 
   useEffect(() => {
     if (!repo) {
@@ -81,6 +91,13 @@ export default function Project({ user, onLogout }: ProjectProps) {
       }
     }
   }, [ws])
+
+  // Load branches when config is loaded and it's a Docker project
+  useEffect(() => {
+    if (config && config.build_mode === 'docker') {
+      loadBranches()
+    }
+  }, [config])
 
   const loadProjectData = async () => {
     try {
@@ -186,6 +203,56 @@ export default function Project({ user, onLogout }: ProjectProps) {
     }
   }
 
+  const loadBranches = async () => {
+    if (!repo || !config || config.build_mode !== 'docker') {
+      return
+    }
+
+    setLoadingBranches(true)
+    setDeployError('')
+
+    try {
+      const [owner, repoName] = repo.split('/')
+      if (!owner || !repoName) {
+        throw new Error('Invalid repository format. Expected: owner/repo')
+      }
+
+      const branchList = await GitHubApiService.getBranches(owner, repoName)
+      setBranches(branchList)
+    } catch (error: any) {
+      console.error('Failed to load branches:', error)
+      const errorMessage = error.response?.data?.error || error.message || 'Failed to load branches'
+      setDeployError(`Failed to load branches: ${errorMessage}`)
+    } finally {
+      setLoadingBranches(false)
+    }
+  }
+
+  const handleDeploy = async () => {
+    if (!selectedBranch || !repo) {
+      return
+    }
+
+    setDeploying(true)
+    setDeployError('')
+    setDeploySuccess('')
+
+    try {
+      const result = await GitHubApiService.triggerDeployment(repo, selectedBranch)
+      setDeploySuccess(result.message)
+      setSelectedBranch('') // Reset selection
+      
+      // Auto-clear success message after 5 seconds
+      setTimeout(() => setDeploySuccess(''), 5000)
+    } catch (error: any) {
+      console.error('Failed to trigger deployment:', error)
+      const errorMessage = error.response?.data?.error || error.message || 'Failed to trigger deployment'
+      setDeployError(errorMessage)
+    } finally {
+      setDeploying(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -265,6 +332,71 @@ export default function Project({ user, onLogout }: ProjectProps) {
             </div>
           </div>
         </div>
+
+        {/* Deploy New Branch Section */}
+        {config && config.build_mode === 'docker' && (
+          <Card className="mb-6">
+            <CardHeader>
+              <CardTitle>Deploy New Branch</CardTitle>
+              <CardDescription>
+                Select a branch to deploy from your GitHub repository
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {deployError && (
+                <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-md">
+                  <div className="text-sm text-red-800">{deployError}</div>
+                </div>
+              )}
+              
+              {deploySuccess && (
+                <div className="mb-4 p-3 bg-green-50 border border-green-200 rounded-md">
+                  <div className="text-sm text-green-800">{deploySuccess}</div>
+                </div>
+              )}
+
+              <div className="flex items-center space-x-4">
+                <div className="w-64">
+                  <Select
+                    options={branches.map(branch => ({
+                      value: branch.name,
+                      label: branch.name
+                    }))}
+                    value={selectedBranch}
+                    onValueChange={setSelectedBranch}
+                    placeholder={loadingBranches ? "Loading branches..." : "Select a branch..."}
+                    disabled={loadingBranches || deploying}
+                    className="w-full"
+                  />
+                </div>
+                <Button
+                  onClick={handleDeploy}
+                  disabled={!selectedBranch || deploying || loadingBranches}
+                  className="min-w-[120px]"
+                >
+                  {deploying ? 'Deploying...' : 'Deploy'}
+                </Button>
+                <Button
+                  onClick={loadBranches}
+                  variant="outline"
+                  disabled={loadingBranches || deploying}
+                  className="min-w-[100px]"
+                >
+                  {loadingBranches ? 'Loading...' : 'Refresh'}
+                </Button>
+              </div>
+
+              {branches.length === 0 && !loadingBranches && !deployError && (
+                <div className="mt-4 text-center py-4 text-gray-500">
+                  <p className="text-sm">No branches found</p>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Make sure the GitHub App has access to this repository
+                  </p>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Deployed Branches */}
         <Card>

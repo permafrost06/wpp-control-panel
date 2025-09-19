@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os/exec"
 	"strconv"
@@ -831,4 +832,123 @@ func deleteRepoConfig(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"message":"Config deleted successfully"}`))
+}
+
+func handleGitHubInstallation(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Extract owner and repo from URL path: /api/github/installation/owner/repo
+	pathParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/github/installation/"), "/")
+	if len(pathParts) != 2 {
+		http.Error(w, `{"error":"Invalid path format. Expected: /api/github/installation/owner/repo"}`, http.StatusBadRequest)
+		return
+	}
+
+	owner, repo := pathParts[0], pathParts[1]
+	if owner == "" || repo == "" {
+		http.Error(w, `{"error":"Owner and repo are required"}`, http.StatusBadRequest)
+		return
+	}
+
+	installationID, err := getInstallationID(owner, repo)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to get installation ID: `+err.Error()+`"}`, http.StatusInternalServerError)
+		return
+	}
+
+	response := map[string]interface{}{
+		"installation_id": installationID,
+		"owner":           owner,
+		"repo":            repo,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
+}
+
+func handleGitHubBranches(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Extract owner and repo from URL path: /api/github/branches/owner/repo
+	pathParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/github/branches/"), "/")
+	if len(pathParts) != 2 {
+		http.Error(w, `{"error":"Invalid path format. Expected: /api/github/branches/owner/repo"}`, http.StatusBadRequest)
+		return
+	}
+
+	owner, repo := pathParts[0], pathParts[1]
+	if owner == "" || repo == "" {
+		http.Error(w, `{"error":"Owner and repo are required"}`, http.StatusBadRequest)
+		return
+	}
+
+	branches, err := getRepositoryBranches(owner, repo)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to get branches: `+err.Error()+`"}`, http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(branches)
+}
+
+func handleTriggerDeploy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req DeployRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `{"error":"Invalid JSON"}`, http.StatusBadRequest)
+		return
+	}
+
+	if req.Repo == "" || req.Branch == "" {
+		http.Error(w, `{"error":"Both repo and branch are required"}`, http.StatusBadRequest)
+		return
+	}
+
+	// Verify that the repo is configured and uses docker build mode
+	var buildMode string
+	err := db.QueryRow(`
+		SELECT build_mode 
+		FROM repositories 
+		WHERE repo = ?
+	`, strings.ToLower(req.Repo)).Scan(&buildMode)
+
+	if err != nil {
+		if err == sql.ErrNoRows {
+			http.Error(w, `{"error":"Repository not configured in control panel"}`, http.StatusNotFound)
+			return
+		}
+		http.Error(w, `{"error":"Database error"}`, http.StatusInternalServerError)
+		return
+	}
+
+	if buildMode != "docker" {
+		http.Error(w, `{"error":"Repository is not configured for Docker builds"}`, http.StatusBadRequest)
+		return
+	}
+
+	// Trigger deployment
+	err = triggerDeployment(req.Repo, req.Branch)
+	if err != nil {
+		http.Error(w, `{"error":"Failed to trigger deployment: `+err.Error()+`"}`, http.StatusInternalServerError)
+		return
+	}
+
+	response := DeployResponse{
+		Status:  "started",
+		Message: fmt.Sprintf("Deployment started for %s:%s", req.Repo, req.Branch),
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(response)
 }

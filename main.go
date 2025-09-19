@@ -11,6 +11,11 @@ func main() {
 		log.Fatal("Failed to initialize database:", err)
 	}
 
+	// Initialize GitHub App
+	if err := initGitHubApp(); err != nil {
+		log.Fatal("Failed to initialize GitHub App:", err)
+	}
+
 	// Initialize WebSocket hub
 	wsHub = newWSHub()
 	go wsHub.run()
@@ -25,6 +30,11 @@ func main() {
 	http.HandleFunc("/api/deployments/", corsMiddleware(authMiddleware(handleDeployments)))
 	http.HandleFunc("/api/repo-configs", corsMiddleware(authMiddleware(handleRepoConfigs)))
 	http.HandleFunc("/api/repo-configs/", corsMiddleware(authMiddleware(handleRepoConfigs)))
+
+	// GitHub and deployment routes
+	http.HandleFunc("/api/github/installation/", corsMiddleware(authMiddleware(handleGitHubInstallation)))
+	http.HandleFunc("/api/github/branches/", corsMiddleware(authMiddleware(handleGitHubBranches)))
+	http.HandleFunc("/api/deploy/trigger", corsMiddleware(authMiddleware(handleTriggerDeploy)))
 
 	// WebSocket route
 	http.HandleFunc("/ws", handleWebSocket)
